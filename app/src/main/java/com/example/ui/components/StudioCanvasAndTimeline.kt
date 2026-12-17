@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.graphics.Bitmap
+import android.view.TextureView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,9 +44,11 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,7 +62,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.engine.CompositionRenderer
+import com.example.engine.StudioMediaPlaybackController
 import com.example.model.StudioProject
 import com.example.model.TimelineClip
 import com.example.model.TrackType
@@ -95,8 +100,18 @@ fun StudioViewportCanvas(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val playbackController = remember(context) { StudioMediaPlaybackController(context, scope) }
     val bitmapCache = remember { mutableStateMapOf<String, Bitmap>() }
     val mediaUris = clips.mapNotNull { it.mediaUri }.distinct()
+
+    DisposableEffect(playbackController) {
+        onDispose { playbackController.release() }
+    }
+
+    LaunchedEffect(clips, playheadMs, isPlaying) {
+        playbackController.sync(clips, playheadMs, isPlaying)
+    }
 
     LaunchedEffect(mediaUris) {
         mediaUris.forEach { uriStr ->
@@ -110,6 +125,9 @@ fun StudioViewportCanvas(
     }
 
     val ratio = if (project.aspectRatio == "9:16") 9f / 16f else 16f / 9f
+    val liveVideoClipId = if (playbackController.hasPreparedLiveVideo) {
+        playbackController.activeLiveVideoClipId
+    } else null
 
     Column(
         modifier = modifier
@@ -129,6 +147,7 @@ fun StudioViewportCanvas(
                     .fillMaxHeight()
                     .aspectRatio(ratio, matchHeightConstraintsFirst = true)
                     .clip(RoundedCornerShape(14.dp))
+                    .background(StudioObsidian)
                     .border(1.dp, StudioBorder, RoundedCornerShape(14.dp))
                     .pointerInput(Unit) {
                         detectDragGestures { change, dragAmount ->
@@ -137,6 +156,18 @@ fun StudioViewportCanvas(
                         }
                     }
             ) {
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).also { tv ->
+                            playbackController.attachTextureView(tv)
+                        }
+                    },
+                    update = { tv ->
+                        playbackController.attachTextureView(tv)
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawIntoCanvas { canvas ->
                         CompositionRenderer.renderFrame(
@@ -149,7 +180,8 @@ fun StudioViewportCanvas(
                             bitmapCache = bitmapCache,
                             show3DGrid = show3DGrid,
                             orbitYawDeg = orbitYawDeg,
-                            orbitPitchDeg = orbitPitchDeg
+                            orbitPitchDeg = orbitPitchDeg,
+                            liveVideoClipId = liveVideoClipId
                         )
                     }
                 }

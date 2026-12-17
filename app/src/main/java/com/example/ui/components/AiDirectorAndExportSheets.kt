@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -8,7 +9,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -32,10 +32,12 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Gif
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoFile
@@ -65,7 +67,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -117,7 +118,7 @@ fun AiDirectorModalSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = StudioGold)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Director IA • Asistente de Series y 3D", style = MaterialTheme.typography.titleLarge)
+                Text("Asistente IA • Ayuda Fácil", style = MaterialTheme.typography.titleLarge)
             }
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -126,9 +127,9 @@ fun AiDirectorModalSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
-                    "Dame un guión de 3 escenas para una serie 3D",
-                    "¿Cómo animo un giro cinematográfico de cámara?",
-                    "Sugerí ritmo y transiciones estilo anime"
+                    "Dame una idea divertida de 3 escenas",
+                    "¿Cómo muevo un personaje paso a paso?",
+                    "Sugerí música y títulos copados"
                 ).forEach { quick ->
                     FilterChip(
                         selected = false,
@@ -181,7 +182,7 @@ fun AiDirectorModalSheet(
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
-                    placeholder = { Text("Preguntale al Director IA...") },
+                    placeholder = { Text("Escribí tu pregunta acá...") },
                     modifier = Modifier.weight(1f).testTag("director_chat_input"),
                     maxLines = 3
                 )
@@ -211,6 +212,7 @@ fun AiDirectorModalSheet(
 @Composable
 fun ExportModalSheet(
     exportState: ExportTaskState,
+    isDriveConnected: Boolean,
     onExport: (ExportFormat, ExportDestination) -> Unit,
     onReset: () -> Unit,
     onDismiss: () -> Unit
@@ -239,9 +241,9 @@ fun ExportModalSheet(
                     }
                 }
                 safMessage = if (ok) {
-                    "Archivo guardado correctamente en el destino elegido (Local o Google Drive)."
+                    "Archivo guardado en la carpeta elegida."
                 } else {
-                    "No se pudo escribir en el destino seleccionado."
+                    "No se pudo guardar en esa ubicación."
                 }
             }
         }
@@ -263,9 +265,9 @@ fun ExportModalSheet(
                 .padding(horizontal = 18.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Exportar Proyecto", style = MaterialTheme.typography.titleLarge)
+            Text("Descargar o Subir Video", style = MaterialTheme.typography.titleLarge)
             Text(
-                text = "Elegí video (4K, 1080p, 720p), GIF, imagen, modelos 3D o solo audio MP3/WAV.",
+                text = "Descargalo en MP4 (4K, 1080p, 720p), GIF, foto, modelo 3D o audio MP3/WAV, o subilo directo a tu Google Drive.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -295,10 +297,11 @@ fun ExportModalSheet(
                 }
             }
 
-            Text("Destino", style = MaterialTheme.typography.labelLarge, color = StudioGold)
+            Text("¿Dónde lo querés guardar o subir?", style = MaterialTheme.typography.labelLarge, color = StudioGold)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 ExportDestination.entries.forEach { dest ->
                     val isSel = selectedDest == dest
+                    val label = if (dest == ExportDestination.LOCAL) "Descargar en Celular" else "Subir a Google Drive"
                     Surface(
                         color = if (isSel) StudioViolet.copy(alpha = 0.28f) else StudioCard,
                         shape = RoundedCornerShape(12.dp),
@@ -314,15 +317,31 @@ fun ExportModalSheet(
                             horizontalArrangement = Arrangement.Center
                         ) {
                             Icon(
-                                imageVector = if (dest == ExportDestination.LOCAL) Icons.Filled.Download else Icons.Filled.CloudUpload,
-                                contentDescription = dest.label,
+                                imageVector = if (dest == ExportDestination.LOCAL) Icons.Filled.Download
+                                else if (isDriveConnected) Icons.Filled.CloudDone else Icons.Filled.CloudUpload,
+                                contentDescription = label,
                                 tint = if (isSel) StudioCyan else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(dest.label, style = MaterialTheme.typography.labelLarge)
+                            Text(label, style = MaterialTheme.typography.labelLarge)
                         }
                     }
+                }
+            }
+
+            if (selectedDest == ExportDestination.DRIVE && !isDriveConnected) {
+                Surface(
+                    color = StudioCyan.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Al tocar el botón abajo te llevamos a la pantalla de Google Drive para darle permiso y subir tu video directo a tu unidad.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = StudioCyan,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
             }
 
@@ -330,12 +349,25 @@ fun ExportModalSheet(
                 is ExportTaskState.Idle -> {
                     Button(
                         onClick = { onExport(selectedFormat, selectedDest) },
-                        colors = ButtonDefaults.buttonColors(containerColor = StudioViolet),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (selectedDest == ExportDestination.DRIVE) StudioCyan else StudioViolet,
+                            contentColor = if (selectedDest == ExportDestination.DRIVE) StudioObsidian else MaterialTheme.colorScheme.onPrimary
+                        ),
                         modifier = Modifier.fillMaxWidth().height(50.dp).testTag("start_export_button")
                     ) {
-                        Icon(Icons.Filled.Download, contentDescription = null)
+                        Icon(
+                            imageVector = if (selectedDest == ExportDestination.DRIVE) Icons.Filled.CloudUpload else Icons.Filled.Download,
+                            contentDescription = null
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Exportar ${selectedFormat.label}")
+                        Text(
+                            if (selectedDest == ExportDestination.DRIVE) {
+                                if (isDriveConnected) "Subir ${selectedFormat.extension.uppercase()} a Drive"
+                                else "Dar permisos y Subir a Drive"
+                            } else {
+                                "Descargar ${selectedFormat.label}"
+                            }
+                        )
                     }
                 }
                 is ExportTaskState.Exporting -> {
@@ -362,9 +394,13 @@ fun ExportModalSheet(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = StudioEmerald)
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("¡Exportación Completa!", style = MaterialTheme.typography.titleMedium, color = StudioEmerald)
+                                Text(
+                                    text = if (exportState.uploadedToDrive) "¡Subido a tu Google Drive!" else "¡Archivo listo y descargado!",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = StudioEmerald
+                                )
                             }
-                            Text("${artifact.fileName} (${artifact.sizeBytes / 1024} KB)", style = MaterialTheme.typography.bodyMedium)
+                            Text("${artifact.fileName} (${(artifact.sizeBytes / 1024).coerceAtLeast(1)} KB)", style = MaterialTheme.typography.bodyMedium)
                             if (artifact.mediaStoreUri != null) {
                                 Text(
                                     "Guardado en Descargas/ClipAnimStudio.",
@@ -392,40 +428,43 @@ fun ExportModalSheet(
                         ) {
                             Icon(Icons.Filled.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Guardar en Drive / Local")
+                            Text("Guardar copia")
                         }
-                        Button(
-                            onClick = {
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = exportState.format.mimeType
-                                    putExtra(Intent.EXTRA_STREAM, artifact.shareUri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    if (exportState.destination == ExportDestination.DRIVE) {
-                                        setPackage("com.google.android.apps.docs")
-                                    }
-                                }
-                                try {
-                                    context.startActivity(Intent.createChooser(sendIntent, "Compartir o Subir a Google Drive"))
-                                } catch (_: Exception) {
-                                    val fallback = Intent(Intent.ACTION_SEND).apply {
+                        if (exportState.driveLink != null) {
+                            Button(
+                                onClick = {
+                                    val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(exportState.driveLink))
+                                    context.startActivity(viewIntent)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = StudioObsidian),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Ver en Drive")
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = exportState.format.mimeType
                                         putExtra(Intent.EXTRA_STREAM, artifact.shareUri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    context.startActivity(Intent.createChooser(fallback, "Compartir archivo"))
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = StudioObsidian),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (exportState.destination == ExportDestination.DRIVE) "Subir a Drive" else "Compartir")
+                                    context.startActivity(Intent.createChooser(shareIntent, "Compartir archivo"))
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = StudioObsidian),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Compartir")
+                            }
                         }
                     }
 
                     OutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) {
-                        Text("Exportar en otro formato")
+                        Text("Descargar o subir otro formato")
                     }
                 }
                 is ExportTaskState.Error -> {

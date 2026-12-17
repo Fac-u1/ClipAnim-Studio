@@ -501,7 +501,7 @@ impl eframe::App for ClipAnimWindowsApp {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(primary_button("Exportar")).clicked() {
+                        if ui.add(primary_button("Descargar / Guardar")).clicked() {
                             self.show_export_modal = true;
                         }
                         if ui.add(subtle_button("Cerrar Sesión")).clicked() {
@@ -598,9 +598,9 @@ impl eframe::App for ClipAnimWindowsApp {
                 ui.horizontal_wrapped(|ui| {
                     for (tab, label) in [
                         (DockTab::Objects3D, "3D"),
-                        (DockTab::AiDirector, "IA"),
-                        (DockTab::Templates, "Series"),
-                        (DockTab::MediaImport, "Local"),
+                        (DockTab::AiDirector, "IA Fácil"),
+                        (DockTab::Templates, "Ideas"),
+                        (DockTab::MediaImport, "Cargar"),
                     ] {
                         let active = self.active_dock == tab;
                         let btn = if active {
@@ -750,13 +750,13 @@ impl eframe::App for ClipAnimWindowsApp {
                     .inner_margin(egui::Margin::same(12)),
             )
             .show(ctx, |ui| {
-                ui.label(RichText::new("Inspector de Clip").size(17.0).strong());
+                ui.label(RichText::new("Editar Elemento").size(17.0).strong());
                 ui.separator();
 
                 if let Some(sel_id) = self.selected_clip_id {
                     if let Some(clip) = self.clips.iter_mut().find(|c| c.id == sel_id) {
                         egui::ScrollArea::vertical().show(ui, |ui| {
-                            ui.label(RichText::new("Nombre del clip").small().color(TEXT_MUTED));
+                            ui.label(RichText::new("Nombre").small().color(TEXT_MUTED));
                             ui.text_edit_singleline(&mut clip.title);
 
                             ui.add_space(6.0);
@@ -779,7 +779,7 @@ impl eframe::App for ClipAnimWindowsApp {
                                 ui.add_space(8.0);
                                 card_frame().show(ui, |ui| {
                                     ui.label(
-                                        RichText::new("Animación Keyframe Final")
+                                        RichText::new("Movimiento Final")
                                             .strong()
                                             .color(ACCENT_GOLD),
                                     );

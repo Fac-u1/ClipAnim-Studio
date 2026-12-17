@@ -12,6 +12,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
@@ -30,7 +31,7 @@ object CompositionRenderer {
 
     fun loadBitmapSafe(context: Context, uriString: String?, maxDim: Int = 1280): Bitmap? {
         if (uriString.isNullOrBlank()) return null
-        return try {
+        val decodedImage = try {
             val uri = Uri.parse(uriString)
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             if (uri.scheme == "file" && uri.path != null) {
@@ -40,20 +41,68 @@ object CompositionRenderer {
                     BitmapFactory.decodeStream(it, null, boundsOpts)
                 }
             }
-            var sampleSize = 1
-            while (boundsOpts.outWidth / sampleSize > maxDim || boundsOpts.outHeight / sampleSize > maxDim) {
-                sampleSize *= 2
-            }
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            if (uri.scheme == "file" && uri.path != null) {
-                BitmapFactory.decodeFile(uri.path, decodeOpts)
-            } else {
-                context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, decodeOpts)
+            if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+                var sampleSize = 1
+                while (boundsOpts.outWidth / sampleSize > maxDim || boundsOpts.outHeight / sampleSize > maxDim) {
+                    sampleSize *= 2
                 }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                if (uri.scheme == "file" && uri.path != null) {
+                    BitmapFactory.decodeFile(uri.path, decodeOpts)
+                } else {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, decodeOpts)
+                    }
+                }
+            } else {
+                null
             }
         } catch (_: Exception) {
             null
+        }
+        return decodedImage ?: extractVideoFrame(context, uriString, 0L, maxDim)
+    }
+
+    fun extractVideoFrame(
+        context: Context,
+        uriString: String?,
+        timeMs: Long,
+        maxDim: Int = 1280
+    ): Bitmap? {
+        if (uriString.isNullOrBlank()) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            val uri = Uri.parse(uriString)
+            if (uri.scheme == "file" && uri.path != null) {
+                retriever.setDataSource(uri.path)
+            } else {
+                retriever.setDataSource(context, uri)
+            }
+            val raw = retriever.getFrameAtTime(
+                timeMs.coerceAtLeast(0L) * 1000L,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+            ) ?: return null
+            val maxSide = max(raw.width, raw.height)
+            if (maxSide > maxDim && maxSide > 0) {
+                val scale = maxDim.toFloat() / maxSide
+                val scaled = Bitmap.createScaledBitmap(
+                    raw,
+                    (raw.width * scale).toInt().coerceAtLeast(1),
+                    (raw.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+                if (scaled !== raw) raw.recycle()
+                scaled
+            } else {
+                raw
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -67,22 +116,25 @@ object CompositionRenderer {
         bitmapCache: Map<String, Bitmap>,
         show3DGrid: Boolean = true,
         orbitYawDeg: Float = 0f,
-        orbitPitchDeg: Float = 0f
+        orbitPitchDeg: Float = 0f,
+        liveVideoClipId: String? = null
     ) {
-        val bgBase = parseHexColor(project.backgroundHex, Color.rgb(13, 15, 20))
-        val bgAccent = Color.rgb(
-            (Color.red(bgBase) + 18).coerceAtMost(255),
-            (Color.green(bgBase) + 22).coerceAtMost(255),
-            (Color.blue(bgBase) + 38).coerceAtMost(255)
-        )
-        val bgPaint = Paint().apply {
-            shader = LinearGradient(
-                0f, 0f, width, height,
-                bgBase, bgAccent,
-                Shader.TileMode.CLAMP
+        if (liveVideoClipId == null) {
+            val bgBase = parseHexColor(project.backgroundHex, Color.rgb(13, 15, 20))
+            val bgAccent = Color.rgb(
+                (Color.red(bgBase) + 18).coerceAtMost(255),
+                (Color.green(bgBase) + 22).coerceAtMost(255),
+                (Color.blue(bgBase) + 38).coerceAtMost(255)
             )
+            val bgPaint = Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, width, height,
+                    bgBase, bgAccent,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, width, height, bgPaint)
         }
-        canvas.drawRect(0f, 0f, width, height, bgPaint)
 
         val activeClips = clips.filter { clip ->
             val endMs = clip.startMs + (clip.durationMs / clip.speed.coerceAtLeast(0.25)).toLong()
@@ -91,6 +143,9 @@ object CompositionRenderer {
 
         // 1. Video / Image Layer (with Ken Burns motion + transitions + filters)
         activeClips.filter { it.trackTypeEnum() == TrackType.VIDEO_IMAGE }.forEach { clip ->
+            if (liveVideoClipId != null && clip.id == liveVideoClipId) {
+                return@forEach
+            }
             val localProgress = computeClipProgress(clip, playheadMs)
             val transitionAlpha = computeTransitionAlpha(clip, localProgress)
             val offsetX = computeTransitionOffsetX(clip, localProgress, width)

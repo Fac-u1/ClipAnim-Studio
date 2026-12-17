@@ -1,7 +1,9 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,21 +28,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MovieFilter
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TextFields
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -58,11 +65,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.drive.DriveFileItem
 import com.example.engine.CompositionRenderer
+import com.example.engine.MediaInspector
 import com.example.model.FilterType
 import com.example.model.Shape3DType
 import com.example.model.StudioProject
@@ -75,11 +84,11 @@ import com.example.ui.theme.StudioCyan
 import com.example.ui.theme.StudioElevated
 import com.example.ui.theme.StudioEmerald
 import com.example.ui.theme.StudioGold
-import com.example.ui.theme.StudioMagenta
 import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioSlate
 import com.example.ui.theme.StudioViolet
 import com.example.viewmodel.AiTaskState
+import com.example.viewmodel.DriveUiState
 import com.example.viewmodel.StudioToolTab
 import java.util.Locale
 
@@ -90,6 +99,7 @@ fun StudioToolDock(
     clips: List<TimelineClip>,
     selectedClip: TimelineClip?,
     aiTaskState: AiTaskState,
+    driveUiState: DriveUiState,
     onSelectTab: (StudioToolTab) -> Unit,
     onAdd3DObject: (Shape3DType) -> Unit,
     onAddMediaClip: (String, String?, String) -> Unit,
@@ -99,6 +109,9 @@ fun StudioToolDock(
     onGenerateAiFromText: (String, String, Boolean) -> Unit,
     onAnimatePhoto: (String, String, String) -> Unit,
     onResetAiState: () -> Unit,
+    onConnectDrive: () -> Unit,
+    onRefreshDrive: (String) -> Unit,
+    onImportDriveFile: (DriveFileItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -168,7 +181,14 @@ fun StudioToolDock(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (activeTab) {
-                StudioToolTab.MEDIA -> MediaTabPanel(onAddMediaClip = onAddMediaClip)
+                StudioToolTab.MEDIA -> MediaTabPanel(
+                    driveUiState = driveUiState,
+                    onAddMediaClip = onAddMediaClip,
+                    onAddAudioClip = onAddAudioClip,
+                    onConnectDrive = onConnectDrive,
+                    onRefreshDrive = onRefreshDrive,
+                    onImportDriveFile = onImportDriveFile
+                )
                 StudioToolTab.AI_MAGIC -> AiMagicTabPanel(
                     defaultRatio = project.aspectRatio,
                     aiTaskState = aiTaskState,
@@ -201,21 +221,42 @@ fun StudioToolDock(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MediaTabPanel(
-    onAddMediaClip: (String, String?, String) -> Unit
+    driveUiState: DriveUiState,
+    onAddMediaClip: (String, String?, String) -> Unit,
+    onAddAudioClip: (String, String?) -> Unit,
+    onConnectDrive: () -> Unit,
+    onRefreshDrive: (String) -> Unit,
+    onImportDriveFile: (DriveFileItem) -> Unit
 ) {
     val context = LocalContext.current
-    val photoPicker = rememberLauncherForActivityResult(
+    var driveSearch by remember { mutableStateOf("") }
+
+    val mediaGalleryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            onAddMediaClip("Foto / Video Local", uri.toString(), "#00D2D3")
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            val uriStr = uri.toString()
+            val name = queryDisplayName(context, uri)
+            if (MediaInspector.isAudioUri(context, uriStr)) {
+                onAddAudioClip(name ?: "Audio de Galería", uriStr)
+            } else {
+                val defaultTitle = if (MediaInspector.isVideoUri(context, uriStr)) "Video de Galería" else "Foto de Galería"
+                onAddMediaClip(name ?: defaultTitle, uriStr, "#00D2D3")
+            }
         }
     }
 
-    // SAF OpenDocument natively provides access to Google Drive & Local Device Storage
-    val driveAndLocalPicker = rememberLauncherForActivityResult(
+    val localFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
@@ -226,13 +267,19 @@ private fun MediaTabPanel(
                 )
             } catch (_: Exception) {
             }
-            onAddMediaClip("Archivo Drive / Local", uri.toString(), "#6C5CE7")
+            val uriStr = uri.toString()
+            val name = queryDisplayName(context, uri)
+            if (MediaInspector.isAudioUri(context, uriStr)) {
+                onAddAudioClip(name ?: "Audio Local", uriStr)
+            } else {
+                onAddMediaClip(name ?: "Archivo Local", uriStr, "#6C5CE7")
+            }
         }
     }
 
-    Text("Importar Medios (Clipchamp)", style = MaterialTheme.typography.titleMedium)
+    Text("Cargar Archivos al Video", style = MaterialTheme.typography.titleMedium)
     Text(
-        text = "Agregá fotos de tu galería o importá archivos directamente desde Google Drive y memoria local.",
+        text = "Subí fotos, videos o sonidos desde tu celular o mirá tu Google Drive para agregarlos a la línea de tiempo.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -240,7 +287,7 @@ private fun MediaTabPanel(
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         Button(
             onClick = {
-                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                mediaGalleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             },
             colors = ButtonDefaults.buttonColors(containerColor = StudioViolet),
             modifier = Modifier.weight(1f).testTag("pick_photo_button")
@@ -252,18 +299,166 @@ private fun MediaTabPanel(
 
         OutlinedButton(
             onClick = {
-                driveAndLocalPicker.launch(arrayOf("image/*", "video/*"))
+                localFilePicker.launch(arrayOf("image/*", "video/*", "audio/*"))
             },
-            modifier = Modifier.weight(1f).testTag("pick_drive_media_button")
+            modifier = Modifier.weight(1f).testTag("pick_local_file_button")
         ) {
-            Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = StudioCyan, modifier = Modifier.size(18.dp))
+            Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = StudioGold, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Drive / Local")
+            Text("Celular")
         }
     }
 
-    Text("Fondos Animados Rápidos", style = MaterialTheme.typography.labelLarge)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    // In-App Google Drive Section ("Mi Unidad")
+    Surface(
+        color = StudioCard,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, StudioCyan.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (driveUiState is DriveUiState.Connected) Icons.Filled.CloudDone else Icons.Filled.CloudUpload,
+                        contentDescription = null,
+                        tint = StudioCyan
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Mi Google Drive", style = MaterialTheme.typography.titleMedium, color = StudioCyan)
+                }
+                if (driveUiState is DriveUiState.Connected) {
+                    IconButton(onClick = { onRefreshDrive(driveSearch) }) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Actualizar Drive", tint = StudioCyan)
+                    }
+                }
+            }
+
+            when (driveUiState) {
+                is DriveUiState.Disconnected -> {
+                    Text(
+                        text = "Conectá tu Google Drive: se abrirá la pantalla para darle permiso y ver tus archivos acá.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (driveUiState.error != null) {
+                        Text(
+                            text = driveUiState.error,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Button(
+                        onClick = onConnectDrive,
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioCyan, contentColor = StudioObsidian),
+                        modifier = Modifier.fillMaxWidth().testTag("connect_drive_button")
+                    ) {
+                        Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Subir / Ver mi Google Drive")
+                    }
+                }
+                is DriveUiState.Authorizing -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), color = StudioCyan, strokeWidth = 2.dp)
+                        Text("Abriendo permisos de Google Drive...", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                is DriveUiState.Connected -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = driveSearch,
+                            onValueChange = { driveSearch = it },
+                            placeholder = { Text("Buscar en mi unidad...") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { onRefreshDrive(driveSearch) }) {
+                            Icon(Icons.Filled.Search, contentDescription = "Buscar en Drive", tint = StudioCyan)
+                        }
+                    }
+
+                    if (driveUiState.error != null) {
+                        Text(
+                            text = driveUiState.error,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    if (driveUiState.isLoadingFiles) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = StudioCyan, strokeWidth = 2.dp)
+                            Text("Cargando archivos de tu unidad...", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    } else if (driveUiState.files.isEmpty()) {
+                        Text(
+                            text = "No encontramos archivos en tu unidad con ese nombre.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            driveUiState.files.take(15).forEach { file ->
+                                val isImporting = driveUiState.importingFileId == file.id
+                                Surface(
+                                    color = StudioElevated,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = !isImporting) { onImportDriveFile(file) }
+                                        .testTag("drive_file_${file.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = file.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${file.friendlyType} • ${(file.sizeBytes / 1024).coerceAtLeast(1)} KB",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = StudioGold
+                                            )
+                                        }
+                                        if (isImporting) {
+                                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = StudioCyan)
+                                        } else {
+                                            IconButton(onClick = { onImportDriveFile(file) }) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Add,
+                                                    contentDescription = "Agregar ${file.name} a la línea de tiempo",
+                                                    tint = StudioCyan
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Text("Fondos de Color Rápidos", style = MaterialTheme.typography.labelLarge)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(
             "Nebula Violeta" to "#6C5CE7",
             "Aura Cyan" to "#00D2D3",
@@ -436,7 +631,7 @@ private fun Objects3DTabPanel(
 ) {
     var editingEndKeyframe by remember { mutableStateOf(false) }
 
-    Text("Crear Modelo 3D (Blender-Lite)", style = MaterialTheme.typography.titleMedium)
+    Text("Objetos y Personajes 3D", style = MaterialTheme.typography.titleMedium)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(
             Shape3DType.CHARACTER,
@@ -470,17 +665,17 @@ private fun Objects3DTabPanel(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Inspector 3D: ${selectedClip.title}", style = MaterialTheme.typography.titleMedium, color = StudioCyan)
+                    Text("Mover y Animar: ${selectedClip.title}", style = MaterialTheme.typography.titleMedium, color = StudioCyan)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = !editingEndKeyframe,
                             onClick = { editingEndKeyframe = false },
-                            label = { Text("◆ Inicio") }
+                            label = { Text("Inicio") }
                         )
                         FilterChip(
                             selected = editingEndKeyframe,
                             onClick = { editingEndKeyframe = true },
-                            label = { Text("◆ Final") }
+                            label = { Text("Final") }
                         )
                     }
                 }
@@ -672,7 +867,8 @@ private fun AudioTabPanel(
             try {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: Exception) {}
-            onAddAudioClip("Audio Drive / Local", uri.toString())
+            val name = queryDisplayName(context, uri)
+            onAddAudioClip(name ?: "Audio Drive / Local", uri.toString())
         }
     }
 
@@ -705,5 +901,18 @@ private fun AudioTabPanel(
         ) { newVol ->
             onUpdateClip(selectedClip.copy(volume = newVol.toDouble()))
         }
+    }
+}
+
+private fun queryDisplayName(context: Context, uri: Uri): String? {
+    return try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+            } else null
+        }
+    } catch (_: Exception) {
+        null
     }
 }

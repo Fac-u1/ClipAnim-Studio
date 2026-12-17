@@ -1,8 +1,11 @@
 package com.example.viewmodel
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Log
+import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -10,10 +13,15 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.GeminiStudioRepository
 import com.example.ai.GeneratedSceneBundle
+import com.example.data.drive.DriveAuthOutcome
+import com.example.data.drive.DriveFileItem
+import com.example.data.drive.DriveUnauthorizedException
+import com.example.data.drive.GoogleDriveManager
 import com.example.data.repository.StudioRepository
 import com.example.engine.CompositionRenderer
 import com.example.engine.ExportedArtifact
 import com.example.engine.MediaExporter
+import com.example.engine.MediaInspector
 import com.example.model.ExportDestination
 import com.example.model.ExportFormat
 import com.example.model.FilterType
@@ -28,6 +36,7 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -39,6 +48,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class ChatMessage(
     val id: String,
@@ -54,16 +64,33 @@ sealed interface AiTaskState {
     data class Error(val message: String) : AiTaskState
 }
 
+sealed interface DriveUiState {
+    data class Disconnected(val error: String? = null) : DriveUiState
+    data object Authorizing : DriveUiState
+    data class Connected(
+        val files: List<DriveFileItem>,
+        val isLoadingFiles: Boolean = false,
+        val importingFileId: String? = null,
+        val error: String? = null
+    ) : DriveUiState
+}
+
 sealed interface ExportTaskState {
     data object Idle : ExportTaskState
     data class Exporting(val progress: Float, val status: String) : ExportTaskState
-    data class Done(val artifact: ExportedArtifact, val format: ExportFormat, val destination: ExportDestination) : ExportTaskState
+    data class Done(
+        val artifact: ExportedArtifact,
+        val format: ExportFormat,
+        val destination: ExportDestination,
+        val uploadedToDrive: Boolean = false,
+        val driveLink: String? = null
+    ) : ExportTaskState
     data class Error(val message: String) : ExportTaskState
 }
 
 enum class StudioToolTab(val label: String) {
-    MEDIA("Medios"),
-    AI_MAGIC("IA Mágica"),
+    MEDIA("Cargar"),
+    AI_MAGIC("IA Fácil"),
     OBJECTS_3D("Objetos 3D"),
     TEXT("Texto"),
     EFFECTS("Efectos"),
@@ -140,12 +167,23 @@ class StudioEditorViewModel(
     private val _exportState = MutableStateFlow<ExportTaskState>(ExportTaskState.Idle)
     val exportState: StateFlow<ExportTaskState> = _exportState.asStateFlow()
 
+    private val _driveAccessToken = MutableStateFlow<String?>(null)
+    val isDriveConnected: StateFlow<Boolean> = _driveAccessToken
+        .map { !it.isNullOrBlank() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _driveUiState = MutableStateFlow<DriveUiState>(DriveUiState.Disconnected())
+    val driveUiState: StateFlow<DriveUiState> = _driveUiState.asStateFlow()
+
+    private val _pendingDriveConsent = MutableStateFlow<IntentSenderRequest?>(null)
+    val pendingDriveConsent: StateFlow<IntentSenderRequest?> = _pendingDriveConsent.asStateFlow()
+
     private val _chatMessages = MutableStateFlow(
         listOf(
             ChatMessage(
                 id = "welcome",
                 isUser = false,
-                text = "¡Hola! Soy tu **Director IA** en ClipAnim Studio. Puedo ayudarte a crear guiones de series animadas, sugerir ángulos de cámara 3D, ajustar fotogramas clave o preparar tu video para exportar en 4K, GIF o modelo 3D. ¿Qué escena querés armar hoy?"
+                text = "¡Hola! Soy tu asistente de ClipAnim. Decime qué idea tenés para tu video o animación y te ayudo a armarla paso a paso de forma súper simple."
             )
         )
     )
@@ -156,6 +194,7 @@ class StudioEditorViewModel(
 
     private val chatHistory = mutableListOf<Content>()
     private var playbackJob: Job? = null
+    private var pendingPostAuthAction: ((String) -> Unit)? = null
 
     fun selectToolTab(tab: StudioToolTab) {
         _activeToolTab.value = tab
@@ -185,9 +224,13 @@ class StudioEditorViewModel(
             _playheadMs.value = 0L
         }
         playbackJob = viewModelScope.launch {
+            var lastTick = SystemClock.elapsedRealtime()
             while (_isPlaying.value) {
                 delay(33L)
-                val next = _playheadMs.value + 33L
+                val now = SystemClock.elapsedRealtime()
+                val delta = (now - lastTick).coerceIn(1L, 250L)
+                lastTick = now
+                val next = _playheadMs.value + delta
                 if (next >= safeMax) {
                     _playheadMs.value = 0L
                 } else {
@@ -260,14 +303,28 @@ class StudioEditorViewModel(
         }
     }
 
-    fun addMediaClip(title: String, mediaUri: String?, colorHex: String, currentClips: List<TimelineClip>, currentProject: StudioProject) {
+    fun addMediaClip(
+        title: String,
+        mediaUri: String?,
+        colorHex: String,
+        currentClips: List<TimelineClip>,
+        currentProject: StudioProject,
+        context: Context? = null
+    ) {
         viewModelScope.launch {
+            val probedDuration = if (context != null && !mediaUri.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    if (MediaInspector.isVideoUri(context, mediaUri)) {
+                        MediaInspector.probeDurationMs(context, mediaUri)?.coerceIn(1500L, 120_000L)
+                    } else null
+                }
+            } else null
             val newClip = TimelineClip(
                 userId = currentUserId,
                 trackType = TrackType.VIDEO_IMAGE.name,
                 title = title.take(80),
                 startMs = _playheadMs.value,
-                durationMs = 4500L,
+                durationMs = probedDuration ?: 4500L,
                 colorHex = colorHex,
                 transitionType = TransitionType.FADE.name,
                 filterType = FilterType.NONE.name,
@@ -306,14 +363,25 @@ class StudioEditorViewModel(
         }
     }
 
-    fun addAudioClip(title: String, mediaUri: String?, currentClips: List<TimelineClip>, currentProject: StudioProject) {
+    fun addAudioClip(
+        title: String,
+        mediaUri: String?,
+        currentClips: List<TimelineClip>,
+        currentProject: StudioProject,
+        context: Context? = null
+    ) {
         viewModelScope.launch {
+            val probedDuration = if (context != null && !mediaUri.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    MediaInspector.probeDurationMs(context, mediaUri)?.coerceIn(1500L, 120_000L)
+                }
+            } else null
             val newClip = TimelineClip(
                 userId = currentUserId,
                 trackType = TrackType.AUDIO.name,
                 title = title.take(80),
                 startMs = _playheadMs.value,
-                durationMs = 6000L,
+                durationMs = probedDuration ?: 6000L,
                 colorHex = "#1DD1A1",
                 volume = 0.85,
                 mediaUri = mediaUri,
@@ -545,6 +613,127 @@ class StudioEditorViewModel(
         }
     }
 
+    fun connectGoogleDrive(context: Context, onAuthorized: ((String) -> Unit)? = null) {
+        val existing = _driveAccessToken.value
+        if (!existing.isNullOrBlank()) {
+            onAuthorized?.invoke(existing)
+            refreshDriveFiles()
+            return
+        }
+        pendingPostAuthAction = onAuthorized
+        _driveUiState.value = DriveUiState.Authorizing
+        viewModelScope.launch {
+            when (val outcome = GoogleDriveManager.requestDriveAuthorization(context)) {
+                is DriveAuthOutcome.Authorized -> {
+                    _driveAccessToken.value = outcome.accessToken
+                    refreshDriveFiles()
+                    pendingPostAuthAction?.invoke(outcome.accessToken)
+                    pendingPostAuthAction = null
+                }
+                is DriveAuthOutcome.NeedsConsent -> {
+                    _pendingDriveConsent.value = outcome.intentSenderRequest
+                }
+                is DriveAuthOutcome.Failed -> {
+                    pendingPostAuthAction = null
+                    _driveUiState.value = DriveUiState.Disconnected(outcome.message)
+                    _editorMessage.value = outcome.message
+                }
+            }
+        }
+    }
+
+    fun clearPendingDriveConsent() {
+        _pendingDriveConsent.value = null
+    }
+
+    fun handleDriveConsentResult(context: Context, resultCode: Int, data: Intent?) {
+        _pendingDriveConsent.value = null
+        if (resultCode != android.app.Activity.RESULT_OK) {
+            pendingPostAuthAction = null
+            _driveUiState.value = DriveUiState.Disconnected("Permiso de Google Drive cancelado.")
+            return
+        }
+        GoogleDriveManager.extractTokenFromConsentResult(context, data)
+            .onSuccess { token ->
+                _driveAccessToken.value = token
+                refreshDriveFiles()
+                pendingPostAuthAction?.invoke(token)
+                pendingPostAuthAction = null
+            }
+            .onFailure { err ->
+                pendingPostAuthAction = null
+                val msg = err.localizedMessage ?: "No se pudo autorizar Google Drive."
+                _driveUiState.value = DriveUiState.Disconnected(msg)
+                _editorMessage.value = msg
+            }
+    }
+
+    fun refreshDriveFiles(searchQuery: String = "") {
+        val token = _driveAccessToken.value
+        if (token.isNullOrBlank()) {
+            _driveUiState.value = DriveUiState.Disconnected()
+            return
+        }
+        val currentFiles = (_driveUiState.value as? DriveUiState.Connected)?.files.orEmpty()
+        _driveUiState.value = DriveUiState.Connected(files = currentFiles, isLoadingFiles = true)
+        viewModelScope.launch {
+            try {
+                val files = GoogleDriveManager.listMyDriveFiles(token, searchQuery)
+                _driveUiState.value = DriveUiState.Connected(files = files, isLoadingFiles = false)
+            } catch (e: DriveUnauthorizedException) {
+                _driveAccessToken.value = null
+                _driveUiState.value = DriveUiState.Disconnected(e.message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _driveUiState.value = DriveUiState.Connected(
+                    files = currentFiles,
+                    isLoadingFiles = false,
+                    error = e.localizedMessage ?: "Error al cargar archivos de Drive."
+                )
+            }
+        }
+    }
+
+    fun importDriveFileToTimeline(
+        context: Context,
+        item: DriveFileItem,
+        currentClips: List<TimelineClip>,
+        currentProject: StudioProject
+    ) {
+        val token = _driveAccessToken.value ?: return
+        val connected = _driveUiState.value as? DriveUiState.Connected
+        if (connected != null) {
+            _driveUiState.value = connected.copy(importingFileId = item.id, error = null)
+        }
+        viewModelScope.launch {
+            try {
+                val localUri = GoogleDriveManager.downloadDriveFileToCache(context.applicationContext, token, item)
+                if (item.isAudio) {
+                    addAudioClip(item.name, localUri, currentClips, currentProject, context.applicationContext)
+                } else {
+                    addMediaClip(item.name, localUri, "#00D2D3", currentClips, currentProject, context.applicationContext)
+                }
+                _editorMessage.value = "'${item.name}' agregado a la línea de tiempo."
+                val now = _driveUiState.value as? DriveUiState.Connected
+                if (now != null) _driveUiState.value = now.copy(importingFileId = null)
+            } catch (e: DriveUnauthorizedException) {
+                _driveAccessToken.value = null
+                _driveUiState.value = DriveUiState.Disconnected(e.message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val now = _driveUiState.value as? DriveUiState.Connected
+                if (now != null) {
+                    _driveUiState.value = now.copy(
+                        importingFileId = null,
+                        error = e.localizedMessage ?: "No se pudo importar '${item.name}'."
+                    )
+                }
+            }
+        }
+    }
+
     fun exportProject(
         context: Context,
         project: StudioProject,
@@ -552,8 +741,14 @@ class StudioEditorViewModel(
         format: ExportFormat,
         destination: ExportDestination
     ) {
+        if (destination == ExportDestination.DRIVE && _driveAccessToken.value.isNullOrBlank()) {
+            connectGoogleDrive(context) {
+                exportProject(context, project, clips, format, destination)
+            }
+            return
+        }
         viewModelScope.launch {
-            _exportState.value = ExportTaskState.Exporting(0.05f, "Preparando exportación...")
+            _exportState.value = ExportTaskState.Exporting(0.05f, "Preparando archivo...")
             try {
                 val artifact = MediaExporter.exportProject(
                     context = context.applicationContext,
@@ -563,9 +758,25 @@ class StudioEditorViewModel(
                     format = format,
                     saveToDownloads = destination == ExportDestination.LOCAL,
                     onProgress = { pct, status ->
-                        _exportState.value = ExportTaskState.Exporting(pct, status)
+                        val scaled = if (destination == ExportDestination.DRIVE) pct * 0.8f else pct
+                        _exportState.value = ExportTaskState.Exporting(scaled, status)
                     }
                 )
+                var uploaded = false
+                var driveLink: String? = null
+                if (destination == ExportDestination.DRIVE) {
+                    val token = _driveAccessToken.value
+                        ?: throw DriveUnauthorizedException()
+                    _exportState.value = ExportTaskState.Exporting(0.88f, "Subiendo ${artifact.fileName} a Google Drive...")
+                    val uploadRes = GoogleDriveManager.uploadFileToDrive(
+                        accessToken = token,
+                        localFile = artifact.file,
+                        fileName = artifact.fileName,
+                        mimeType = format.mimeType
+                    )
+                    uploaded = true
+                    driveLink = uploadRes.webViewLink
+                }
                 repository.recordExport(
                     projectTitle = project.title,
                     format = format,
@@ -573,12 +784,22 @@ class StudioEditorViewModel(
                     fileName = artifact.fileName,
                     fileSizeBytes = artifact.sizeBytes
                 )
-                _exportState.value = ExportTaskState.Done(artifact, format, destination)
+                _exportState.value = ExportTaskState.Done(
+                    artifact = artifact,
+                    format = format,
+                    destination = destination,
+                    uploadedToDrive = uploaded,
+                    driveLink = driveLink
+                )
+            } catch (e: DriveUnauthorizedException) {
+                _driveAccessToken.value = null
+                _driveUiState.value = DriveUiState.Disconnected(e.message)
+                _exportState.value = ExportTaskState.Error(e.message ?: "Permiso de Google Drive requerido.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Export failed", e)
-                _exportState.value = ExportTaskState.Error(e.localizedMessage ?: "Falló la exportación.")
+                _exportState.value = ExportTaskState.Error(e.localizedMessage ?: "No se pudo completar la subida/descarga.")
             }
         }
     }

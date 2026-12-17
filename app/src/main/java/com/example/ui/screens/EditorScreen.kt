@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,7 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,10 +84,27 @@ fun EditorScreen(
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val isChatStreaming by viewModel.isChatStreaming.collectAsStateWithLifecycle()
+    val driveUiState by viewModel.driveUiState.collectAsStateWithLifecycle()
+    val isDriveConnected by viewModel.isDriveConnected.collectAsStateWithLifecycle()
+    val pendingDriveConsent by viewModel.pendingDriveConsent.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showDirectorSheet by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.handleDriveConsentResult(context, result.resultCode, result.data)
+    }
+
+    LaunchedEffect(pendingDriveConsent) {
+        val req = pendingDriveConsent
+        if (req != null) {
+            viewModel.clearPendingDriveConsent()
+            driveConsentLauncher.launch(req)
+        }
+    }
 
     LaunchedEffect(editorMessage) {
         if (editorMessage != null) {
@@ -160,9 +179,9 @@ fun EditorScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = StudioViolet),
                         modifier = Modifier.padding(end = 8.dp).testTag("open_export_button")
                     ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Exportar", style = MaterialTheme.typography.labelLarge)
+                        Text("Subir / MP4", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             )
@@ -230,15 +249,19 @@ fun EditorScreen(
                         clips = clips,
                         selectedClip = selectedClip,
                         aiTaskState = aiTaskState,
+                        driveUiState = driveUiState,
                         onSelectTab = { viewModel.selectToolTab(it) },
                         onAdd3DObject = { viewModel.add3DObjectClip(it, clips, project) },
-                        onAddMediaClip = { title, uri, hex -> viewModel.addMediaClip(title, uri, hex, clips, project) },
+                        onAddMediaClip = { title, uri, hex -> viewModel.addMediaClip(title, uri, hex, clips, project, context) },
                         onAddTextClip = { txt, hex -> viewModel.addTextClip(txt, hex, clips, project) },
-                        onAddAudioClip = { title, uri -> viewModel.addAudioClip(title, uri, clips, project) },
+                        onAddAudioClip = { title, uri -> viewModel.addAudioClip(title, uri, clips, project, context) },
                         onUpdateClip = { viewModel.updateClip(it, clips, project) },
                         onGenerateAiFromText = { p, r, art -> viewModel.generateAiSceneFromText(context, p, r, art, clips, project) },
                         onAnimatePhoto = { uri, m, r -> viewModel.animatePhotoToTimeline(context, uri, m, r, clips, project) },
                         onResetAiState = { viewModel.resetAiTaskState() },
+                        onConnectDrive = { viewModel.connectGoogleDrive(context) },
+                        onRefreshDrive = { q -> viewModel.refreshDriveFiles(q) },
+                        onImportDriveFile = { item -> viewModel.importDriveFileToTimeline(context, item, clips, project) },
                         modifier = Modifier.weight(0.95f).fillMaxHeight()
                     )
                 }
@@ -278,15 +301,19 @@ fun EditorScreen(
                         clips = clips,
                         selectedClip = selectedClip,
                         aiTaskState = aiTaskState,
+                        driveUiState = driveUiState,
                         onSelectTab = { viewModel.selectToolTab(it) },
                         onAdd3DObject = { viewModel.add3DObjectClip(it, clips, project) },
-                        onAddMediaClip = { title, uri, hex -> viewModel.addMediaClip(title, uri, hex, clips, project) },
+                        onAddMediaClip = { title, uri, hex -> viewModel.addMediaClip(title, uri, hex, clips, project, context) },
                         onAddTextClip = { txt, hex -> viewModel.addTextClip(txt, hex, clips, project) },
-                        onAddAudioClip = { title, uri -> viewModel.addAudioClip(title, uri, clips, project) },
+                        onAddAudioClip = { title, uri -> viewModel.addAudioClip(title, uri, clips, project, context) },
                         onUpdateClip = { viewModel.updateClip(it, clips, project) },
                         onGenerateAiFromText = { p, r, art -> viewModel.generateAiSceneFromText(context, p, r, art, clips, project) },
                         onAnimatePhoto = { uri, m, r -> viewModel.animatePhotoToTimeline(context, uri, m, r, clips, project) },
                         onResetAiState = { viewModel.resetAiTaskState() },
+                        onConnectDrive = { viewModel.connectGoogleDrive(context) },
+                        onRefreshDrive = { q -> viewModel.refreshDriveFiles(q) },
+                        onImportDriveFile = { item -> viewModel.importDriveFileToTimeline(context, item, clips, project) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -306,6 +333,7 @@ fun EditorScreen(
     if (showExportSheet && project != null) {
         ExportModalSheet(
             exportState = exportState,
+            isDriveConnected = isDriveConnected,
             onExport = { fmt, dest -> viewModel.exportProject(context, project, clips, fmt, dest) },
             onReset = { viewModel.resetExportState() },
             onDismiss = { showExportSheet = false }

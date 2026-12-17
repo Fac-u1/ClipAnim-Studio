@@ -9,6 +9,7 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
@@ -59,78 +60,85 @@ object MediaExporter {
         val fileName = "${safeBase}_${System.currentTimeMillis() % 100000}.${format.extension}"
         val outFile = File(exportDir, fileName)
 
-        // Preload bitmaps for media clips
+        // Preload bitmaps for media clips & initialize video frame sampler for moving video clips
         val bitmapCache = mutableMapOf<String, Bitmap>()
+        val videoSampler = ExportVideoFrameSampler(context, clips)
         clips.mapNotNull { it.mediaUri }.distinct().forEach { uriStr ->
-            CompositionRenderer.loadBitmapSafe(context, uriStr, 1280)?.let {
-                bitmapCache[uriStr] = it
+            if (!videoSampler.handlesUri(uriStr)) {
+                CompositionRenderer.loadBitmapSafe(context, uriStr, 1280)?.let {
+                    bitmapCache[uriStr] = it
+                }
             }
         }
 
         var resolutionNote: String? = null
         val isPortrait = project.aspectRatio == "9:16"
 
-        when (format) {
-            ExportFormat.MP4_4K, ExportFormat.MP4_1080P, ExportFormat.MP4_720P -> {
-                val (reqW, reqH) = when (format) {
-                    ExportFormat.MP4_4K -> if (isPortrait) 2160 to 3840 else 3840 to 2160
-                    ExportFormat.MP4_1080P -> if (isPortrait) 1080 to 1920 else 1920 to 1080
-                    else -> if (isPortrait) 720 to 1280 else 1280 to 720
+        try {
+            when (format) {
+                ExportFormat.MP4_4K, ExportFormat.MP4_1080P, ExportFormat.MP4_720P -> {
+                    val (reqW, reqH) = when (format) {
+                        ExportFormat.MP4_4K -> if (isPortrait) 2160 to 3840 else 3840 to 2160
+                        ExportFormat.MP4_1080P -> if (isPortrait) 1080 to 1920 else 1920 to 1080
+                        else -> if (isPortrait) 720 to 1280 else 1280 to 720
+                    }
+                    val (encW, encH, note) = resolveSupportedAvcSize(reqW, reqH)
+                    resolutionNote = note
+                    encodeMp4Video(
+                        outFile = outFile,
+                        width = encW,
+                        height = encH,
+                        fps = project.fps.toInt().coerceIn(15, 30),
+                        project = project,
+                        clips = clips,
+                        bitmapCache = bitmapCache,
+                        videoSampler = videoSampler,
+                        onProgress = onProgress
+                    )
                 }
-                val (encW, encH, note) = resolveSupportedAvcSize(reqW, reqH)
-                resolutionNote = note
-                encodeMp4Video(
-                    outFile = outFile,
-                    width = encW,
-                    height = encH,
-                    fps = project.fps.toInt().coerceIn(15, 30),
-                    project = project,
-                    clips = clips,
-                    bitmapCache = bitmapCache,
-                    onProgress = onProgress
-                )
-            }
-            ExportFormat.GIF -> {
-                val gifW = if (isPortrait) 360 else 480
-                val gifH = if (isPortrait) 640 else 270
-                encodeAnimatedGif(
-                    outFile = outFile,
-                    width = gifW,
-                    height = gifH,
-                    project = project,
-                    clips = clips,
-                    bitmapCache = bitmapCache,
-                    onProgress = onProgress
-                )
-            }
-            ExportFormat.PNG -> {
-                onProgress(0.4f, "Renderizando fotograma PNG...")
-                val w = if (isPortrait) 1080 else 1920
-                val h = if (isPortrait) 1920 else 1080
-                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(bmp)
-                CompositionRenderer.renderFrame(
-                    canvas = canvas,
-                    width = w.toFloat(),
-                    height = h.toFloat(),
-                    playheadMs = playheadMs,
-                    project = project,
-                    clips = clips,
-                    bitmapCache = bitmapCache,
-                    show3DGrid = false
-                )
-                FileOutputStream(outFile).use { fos ->
-                    bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                ExportFormat.GIF -> {
+                    val gifW = if (isPortrait) 360 else 480
+                    val gifH = if (isPortrait) 640 else 270
+                    encodeAnimatedGif(
+                        outFile = outFile,
+                        width = gifW,
+                        height = gifH,
+                        project = project,
+                        clips = clips,
+                        bitmapCache = bitmapCache,
+                        videoSampler = videoSampler,
+                        onProgress = onProgress
+                    )
                 }
-                bmp.recycle()
-                onProgress(1f, "Imagen PNG lista")
-            }
-            ExportFormat.OBJ_3D -> {
-                onProgress(0.5f, "Construyendo geometría Wavefront OBJ...")
-                val bytes = Model3DExporter.exportWavefrontObj(project.title, clips, playheadMs)
-                outFile.writeBytes(bytes)
-                onProgress(1f, "Modelo OBJ listo")
-            }
+                ExportFormat.PNG -> {
+                    onProgress(0.4f, "Renderizando fotograma PNG...")
+                    val w = if (isPortrait) 1080 else 1920
+                    val h = if (isPortrait) 1920 else 1080
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bmp)
+                    val frameBitmaps = videoSampler.buildFrameCache(bitmapCache, clips, playheadMs, 1280)
+                    CompositionRenderer.renderFrame(
+                        canvas = canvas,
+                        width = w.toFloat(),
+                        height = h.toFloat(),
+                        playheadMs = playheadMs,
+                        project = project,
+                        clips = clips,
+                        bitmapCache = frameBitmaps,
+                        show3DGrid = false
+                    )
+                    FileOutputStream(outFile).use { fos ->
+                        bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    }
+                    bmp.recycle()
+                    onProgress(1f, "Imagen PNG lista")
+                }
+                ExportFormat.OBJ_3D -> {
+                    onProgress(0.5f, "Construyendo geometría Wavefront OBJ...")
+                    val bytes = Model3DExporter.exportWavefrontObj(project.title, clips, playheadMs)
+                    outFile.writeBytes(bytes)
+                    onProgress(1f, "Modelo OBJ listo")
+                }
             ExportFormat.GLTF_3D -> {
                 onProgress(0.5f, "Empaquetando escena glTF 2.0...")
                 val bytes = Model3DExporter.exportGltf2(project.title, clips, playheadMs)
@@ -149,6 +157,9 @@ object MediaExporter {
                 writeValidMp3LikeStream(outFile, pcm, 22050)
                 onProgress(1f, "Audio MP3 listo")
             }
+        }
+        } finally {
+            videoSampler.release()
         }
 
         val mediaUri = if (saveToDownloads) {
@@ -209,6 +220,7 @@ object MediaExporter {
         project: StudioProject,
         clips: List<TimelineClip>,
         bitmapCache: Map<String, Bitmap>,
+        videoSampler: ExportVideoFrameSampler,
         onProgress: (Float, String) -> Unit
     ) {
         val totalDurationMs = project.durationMs.coerceIn(2000L, 20000L)
@@ -239,6 +251,7 @@ object MediaExporter {
         try {
             for (frameIdx in 0 until totalFrames) {
                 val playhead = (frameIdx.toLong() * totalDurationMs) / totalFrames
+                val frameBitmaps = videoSampler.buildFrameCache(bitmapCache, clips, playhead, kotlin.math.max(width, height).coerceAtMost(1280))
                 val canvas = inputSurface.lockCanvas(null)
                 try {
                     CompositionRenderer.renderFrame(
@@ -248,7 +261,7 @@ object MediaExporter {
                         playheadMs = playhead,
                         project = project,
                         clips = clips,
-                        bitmapCache = bitmapCache,
+                        bitmapCache = frameBitmaps,
                         show3DGrid = false
                     )
                 } finally {
@@ -326,6 +339,7 @@ object MediaExporter {
         project: StudioProject,
         clips: List<TimelineClip>,
         bitmapCache: Map<String, Bitmap>,
+        videoSampler: ExportVideoFrameSampler,
         onProgress: (Float, String) -> Unit
     ) {
         val frameCount = 24
@@ -367,6 +381,7 @@ object MediaExporter {
 
             for (i in 0 until frameCount) {
                 val playhead = (i.toLong() * totalDurationMs) / frameCount
+                val frameBitmaps = videoSampler.buildFrameCache(bitmapCache, clips, playhead, 640)
                 CompositionRenderer.renderFrame(
                     canvas = canvas,
                     width = width.toFloat(),
@@ -374,7 +389,7 @@ object MediaExporter {
                     playheadMs = playhead,
                     project = project,
                     clips = clips,
-                    bitmapCache = bitmapCache,
+                    bitmapCache = frameBitmaps,
                     show3DGrid = false
                 )
                 bmp.getPixels(pixels, 0, width, 0, 0, width, height)
@@ -584,5 +599,102 @@ object MediaExporter {
         out.write((value ushr 8) and 0xFF)
         out.write((value ushr 16) and 0xFF)
         out.write((value ushr 24) and 0xFF)
+    }
+}
+
+private class ExportVideoFrameSampler(
+    context: Context,
+    clips: List<TimelineClip>
+) {
+    private val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
+    private val durationsMs = mutableMapOf<String, Long>()
+    private val lastFrameTimeMs = mutableMapOf<String, Long>()
+    private val cachedFrames = mutableMapOf<String, Bitmap>()
+
+    init {
+        clips.filter { MediaInspector.isVideoClip(context, it) }
+            .mapNotNull { it.mediaUri }
+            .distinct()
+            .forEach { uriStr ->
+                val r = MediaMetadataRetriever()
+                try {
+                    val uri = Uri.parse(uriStr)
+                    if (uri.scheme == "file" && uri.path != null) {
+                        r.setDataSource(uri.path)
+                    } else {
+                        r.setDataSource(context, uri)
+                    }
+                    retrievers[uriStr] = r
+                    val dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    durationsMs[uriStr] = dur
+                } catch (_: Exception) {
+                    try { r.release() } catch (_: Exception) {}
+                }
+            }
+    }
+
+    fun handlesUri(uriStr: String): Boolean = retrievers.containsKey(uriStr)
+
+    fun buildFrameCache(
+        staticCache: Map<String, Bitmap>,
+        clips: List<TimelineClip>,
+        playheadMs: Long,
+        maxDim: Int
+    ): Map<String, Bitmap> {
+        if (retrievers.isEmpty()) return staticCache
+        val combined = staticCache.toMutableMap()
+        clips.filter { it.trackTypeEnum() == TrackType.VIDEO_IMAGE }.forEach { clip ->
+            val uriStr = clip.mediaUri ?: return@forEach
+            val retriever = retrievers[uriStr] ?: return@forEach
+            val speed = clip.speed.coerceAtLeast(0.25)
+            val endMs = clip.startMs + (clip.durationMs / speed).toLong()
+            if (playheadMs !in clip.startMs..endMs) return@forEach
+
+            var localMs = ((playheadMs - clip.startMs).coerceAtLeast(0L) * speed).toLong()
+            val dur = durationsMs[uriStr] ?: 0L
+            if (dur > 0L) localMs %= dur
+
+            val prevMs = lastFrameTimeMs[uriStr]
+            val existing = cachedFrames[uriStr]
+            if (existing != null && prevMs != null && kotlin.math.abs(localMs - prevMs) < 90L) {
+                combined[uriStr] = existing
+            } else {
+                try {
+                    val raw = retriever.getFrameAtTime(
+                        localMs * 1000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                    )
+                    if (raw != null) {
+                        val maxSide = kotlin.math.max(raw.width, raw.height)
+                        val scaled = if (maxSide > maxDim && maxSide > 0) {
+                            val s = maxDim.toFloat() / maxSide
+                            Bitmap.createScaledBitmap(
+                                raw,
+                                (raw.width * s).toInt().coerceAtLeast(1),
+                                (raw.height * s).toInt().coerceAtLeast(1),
+                                true
+                            ).also { if (it !== raw) raw.recycle() }
+                        } else raw
+                        cachedFrames[uriStr]?.let { if (!it.isRecycled && it !== scaled) it.recycle() }
+                        cachedFrames[uriStr] = scaled
+                        lastFrameTimeMs[uriStr] = localMs
+                        combined[uriStr] = scaled
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return combined
+    }
+
+    fun release() {
+        retrievers.values.forEach { r ->
+            try { r.release() } catch (_: Exception) {}
+        }
+        retrievers.clear()
+        cachedFrames.values.forEach { bmp ->
+            try { if (!bmp.isRecycled) bmp.recycle() } catch (_: Exception) {}
+        }
+        cachedFrames.clear()
     }
 }
