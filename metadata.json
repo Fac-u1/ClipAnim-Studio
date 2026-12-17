@@ -1,0 +1,6 @@
+{
+  "name": "ClipAnim Studio",
+  "description": "Editor de video, animaciones y escenas 3D estilo Clipchamp con IA generativa, línea de tiempo multipista, exportación 4K/1080p/720p, GIF, MP3/WAV y modelos 3D.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
