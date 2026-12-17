@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = [
+    "clipanim-core",
+    "clipanim-windows",
+]
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

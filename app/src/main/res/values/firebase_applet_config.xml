@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-clipanim-a3cdfbf4-70ec-49f1-aefa-046ad536bba5</string>
+    <string name="recaptcha_site_key" translatable="false">6Lf4cEkuAAAAAIOmK7gvJq_hiIb5cS2yeVnM38DZ</string>
+</resources>

@@ -1,0 +1,181 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidTransform(t) {
+      return t is map &&
+        t.keys().hasAll(['x', 'y', 'z', 'rotX', 'rotY', 'rotZ', 'scale']) &&
+        t.keys().hasOnly(['x', 'y', 'z', 'rotX', 'rotY', 'rotZ', 'scale']) &&
+        t.x is number && t.x >= -100.0 && t.x <= 100.0 &&
+        t.y is number && t.y >= -100.0 && t.y <= 100.0 &&
+        t.z is number && t.z >= -100.0 && t.z <= 100.0 &&
+        t.rotX is number && t.rotX >= -3600.0 && t.rotX <= 3600.0 &&
+        t.rotY is number && t.rotY >= -3600.0 && t.rotY <= 3600.0 &&
+        t.rotZ is number && t.rotZ >= -3600.0 && t.rotZ <= 3600.0 &&
+        t.scale is number && t.scale >= 0.05 && t.scale <= 20.0;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+        data.preferredAspectRatio in ['16:9', '9:16'] &&
+        (!('studioUsername' in data) || (data.studioUsername is string && data.studioUsername.size() >= 2 && data.studioUsername.size() <= 40)) &&
+        (!('studioPasswordHash' in data) || (data.studioPasswordHash is string && data.studioPasswordHash.size() == 64 && data.studioPasswordHash.matches('^[a-f0-9]{64}$'))) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStudioProject(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+        data.seriesName is string && data.seriesName.size() <= 80 &&
+        data.aspectRatio in ['16:9', '9:16'] &&
+        data.durationMs is int && data.durationMs >= 1000 && data.durationMs <= 3600000 &&
+        data.fps is int && data.fps >= 12 && data.fps <= 60 &&
+        data.backgroundHex is string && data.backgroundHex.size() >= 4 && data.backgroundHex.size() <= 16 &&
+        data.clipCount is int && data.clipCount >= 0 && data.clipCount <= 500 &&
+        data.sceneObjectCount is int && data.sceneObjectCount >= 0 && data.sceneObjectCount <= 200 &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTimelineClip(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.trackType in ['VIDEO_IMAGE', 'SCENE_3D', 'TEXT', 'AUDIO'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+        data.startMs is int && data.startMs >= 0 && data.startMs <= 3600000 &&
+        data.durationMs is int && data.durationMs >= 100 && data.durationMs <= 600000 &&
+        data.colorHex is string && data.colorHex.size() >= 4 && data.colorHex.size() <= 16 &&
+        data.transitionType in ['NONE', 'FADE', 'SLIDE', 'ZOOM', 'WIPE'] &&
+        data.filterType in ['NONE', 'ANIME_CEL', 'CYBERPUNK', 'VINTAGE', 'CINEMA'] &&
+        data.speed is number && data.speed >= 0.25 && data.speed <= 4.0 &&
+        data.volume is number && data.volume >= 0.0 && data.volume <= 1.0 &&
+        data.textOverlay is string && data.textOverlay.size() <= 300 &&
+        (!('mediaUri' in data) || (data.mediaUri is string && data.mediaUri.size() <= 1000)) &&
+        data.shape3d in ['NONE', 'CUBE', 'SPHERE', 'CYLINDER', 'CONE', 'TORUS', 'CHARACTER'] &&
+        isValidTransform(data.startTransform) &&
+        isValidTransform(data.endTransform) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidExportRecord(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.projectTitle is string && data.projectTitle.size() >= 1 && data.projectTitle.size() <= 80 &&
+        data.format in ['MP4_4K', 'MP4_1080P', 'MP4_720P', 'GIF', 'PNG', 'OBJ_3D', 'GLTF_3D', 'MP3', 'WAV'] &&
+        data.destination in ['LOCAL', 'DRIVE'] &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 120 &&
+        data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 2000000000 &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().userId == userId &&
+        incoming().keys().hasAll(['userId', 'displayName', 'preferredAspectRatio', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'preferredAspectRatio', 'studioUsername', 'studioPasswordHash', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'preferredAspectRatio', 'studioUsername', 'studioPasswordHash', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(projectId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'title', 'seriesName', 'aspectRatio', 'durationMs', 'fps', 'backgroundHex', 'clipCount', 'sceneObjectCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'seriesName', 'aspectRatio', 'durationMs', 'fps', 'backgroundHex', 'clipCount', 'sceneObjectCount', 'createdAt', 'updatedAt']) &&
+          isValidStudioProject(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(projectId) &&
+          isValidStudioProject(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'seriesName', 'aspectRatio', 'durationMs', 'fps', 'backgroundHex', 'clipCount', 'sceneObjectCount', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+
+        match /clips/{clipId} {
+          allow get: if isOwner(userId) && isValidId(projectId) && isValidId(clipId);
+          allow list: if isOwner(userId) && isValidId(projectId);
+
+          allow create: if isOwner(userId) &&
+            isValidId(projectId) &&
+            isValidId(clipId) &&
+            incoming().userId == userId &&
+            incoming().keys().hasAll(['userId', 'trackType', 'title', 'startMs', 'durationMs', 'colorHex', 'transitionType', 'filterType', 'speed', 'volume', 'textOverlay', 'shape3d', 'startTransform', 'endTransform', 'createdAt', 'updatedAt']) &&
+            incoming().keys().hasOnly(['userId', 'trackType', 'title', 'startMs', 'durationMs', 'colorHex', 'transitionType', 'filterType', 'speed', 'volume', 'textOverlay', 'mediaUri', 'shape3d', 'startTransform', 'endTransform', 'createdAt', 'updatedAt']) &&
+            isValidTimelineClip(incoming());
+
+          allow update: if isOwner(userId) &&
+            isValidId(projectId) &&
+            isValidId(clipId) &&
+            isValidTimelineClip(incoming()) &&
+            incoming().userId == existing().userId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'startMs', 'durationMs', 'colorHex', 'transitionType', 'filterType', 'speed', 'volume', 'textOverlay', 'mediaUri', 'shape3d', 'startTransform', 'endTransform', 'updatedAt']);
+
+          allow delete: if isOwner(userId) && isValidId(projectId) && isValidId(clipId);
+        }
+      }
+
+      match /exports/{exportId} {
+        allow get: if isOwner(userId) && isValidId(exportId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(exportId) &&
+          incoming().userId == userId &&
+          incoming().keys().hasAll(['userId', 'projectTitle', 'format', 'destination', 'fileName', 'fileSizeBytes', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'projectTitle', 'format', 'destination', 'fileName', 'fileSizeBytes', 'createdAt']) &&
+          isValidExportRecord(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(exportId);
+      }
+    }
+  }
+}

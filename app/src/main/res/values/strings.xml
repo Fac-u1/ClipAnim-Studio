@@ -1,3 +1,20 @@
 <resources>
     <string name="app_name">ClipAnim Studio</string>
+    <string name="studio_tagline">Editor de video, animaciones 3D y series con IA</string>
+    <string name="sign_in_google">Continuar con Google</string>
+    <string name="sign_out">Cerrar sesión</string>
+    <string name="projects_title">Mis Series y Proyectos</string>
+    <string name="new_project">Nuevo Proyecto</string>
+    <string name="export_button">Exportar</string>
+    <string name="ai_director">Director IA</string>
+    <string name="timeline_add_media">Medios</string>
+    <string name="timeline_ai_magic">IA Mágica</string>
+    <string name="timeline_objects_3d">Objetos 3D</string>
+    <string name="timeline_text">Texto</string>
+    <string name="timeline_effects">Efectos</string>
+    <string name="timeline_audio">Audio</string>
+    <string name="import_photo_video">Foto o Video (Galería)</string>
+    <string name="import_drive_local">Archivo Local o Google Drive</string>
+    <string name="export_local">Memoria Local</string>
+    <string name="export_drive">Google Drive</string>
 </resources>

@@ -1,0 +1,8 @@
+[package]
+name = "clipanim-windows"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+clipanim-core = { path = "../clipanim-core" }
+eframe = "0.31"

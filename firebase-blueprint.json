@@ -1,0 +1,97 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Studio user profile and preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID" },
+        "displayName": { "type": "string", "description": "Creator display name" },
+        "email": { "type": "string", "description": "Creator email address" },
+        "preferredAspectRatio": { "type": "string", "enum": ["16:9", "9:16"] },
+        "studioUsername": { "type": "string", "description": "Local studio creator username" },
+        "studioPasswordHash": { "type": "string", "description": "SHA-256 hash of creator password" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "preferredAspectRatio", "createdAt", "updatedAt"]
+    },
+    "StudioProject": {
+      "title": "StudioProject",
+      "description": "Animation, series, or video project stored per user",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "seriesName": { "type": "string" },
+        "aspectRatio": { "type": "string", "enum": ["16:9", "9:16"] },
+        "durationMs": { "type": "integer" },
+        "fps": { "type": "integer" },
+        "backgroundHex": { "type": "string" },
+        "clipCount": { "type": "integer" },
+        "sceneObjectCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "seriesName", "aspectRatio", "durationMs", "fps", "backgroundHex", "clipCount", "sceneObjectCount", "createdAt", "updatedAt"]
+    },
+    "TimelineClip": {
+      "title": "TimelineClip",
+      "description": "Multi-track video, 3D animation, text, or audio clip inside a project",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "trackType": { "type": "string", "enum": ["VIDEO_IMAGE", "SCENE_3D", "TEXT", "AUDIO"] },
+        "title": { "type": "string" },
+        "startMs": { "type": "integer" },
+        "durationMs": { "type": "integer" },
+        "colorHex": { "type": "string" },
+        "transitionType": { "type": "string", "enum": ["NONE", "FADE", "SLIDE", "ZOOM", "WIPE"] },
+        "filterType": { "type": "string", "enum": ["NONE", "ANIME_CEL", "CYBERPUNK", "VINTAGE", "CINEMA"] },
+        "speed": { "type": "number" },
+        "volume": { "type": "number" },
+        "textOverlay": { "type": "string" },
+        "mediaUri": { "type": "string" },
+        "shape3d": { "type": "string", "enum": ["NONE", "CUBE", "SPHERE", "CYLINDER", "CONE", "TORUS", "CHARACTER"] },
+        "startTransform": { "type": "object" },
+        "endTransform": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "trackType", "title", "startMs", "durationMs", "colorHex", "transitionType", "filterType", "speed", "volume", "textOverlay", "shape3d", "startTransform", "endTransform", "createdAt", "updatedAt"]
+    },
+    "ExportRecord": {
+      "title": "ExportRecord",
+      "description": "Exported video, GIF, image, audio, or 3D model record",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectTitle": { "type": "string" },
+        "format": { "type": "string", "enum": ["MP4_4K", "MP4_1080P", "MP4_720P", "GIF", "PNG", "OBJ_3D", "GLTF_3D", "MP3", "WAV"] },
+        "destination": { "type": "string", "enum": ["LOCAL", "DRIVE"] },
+        "fileName": { "type": "string" },
+        "fileSizeBytes": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectTitle", "format", "destination", "fileName", "fileSizeBytes", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User studio profile document"
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/StudioProject" },
+      "description": "User animation and video projects"
+    },
+    "/users/{userId}/projects/{projectId}/clips/{clipId}": {
+      "schema": { "$ref": "#/entities/TimelineClip" },
+      "description": "Timeline clips and 3D keyframe tracks for a project"
+    },
+    "/users/{userId}/exports/{exportId}": {
+      "schema": { "$ref": "#/entities/ExportRecord" },
+      "description": "User export history for local and Google Drive files"
+    }
+  }
+}
